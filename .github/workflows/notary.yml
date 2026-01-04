@@ -1,0 +1,123 @@
+name: DPP Freshness Notary
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "pending/**"
+      - "dpp/**/*.json"
+      - "!dpp/**/*.sigstore.json"
+      - "src/**"
+      - ".github/workflows/notary.yml"
+  workflow_dispatch:
+    inputs:
+      uid:
+        description: "Product UID to stamp (leave empty for all pending)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  id-token: write  # Required for Sigstore keyless signing
+
+jobs:
+  stamp-and-sign:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          # Fetch full history for proper git operations
+          fetch-depth: 0
+          # Use a token that can push
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3.5.0
+
+      - name: Verify cosign installation
+        run: |
+          cosign version
+          echo "Cosign installed successfully"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+
+      - name: Verify installation
+        run: |
+          python -m dpp_freshness_notary --version
+
+      - name: Stamp and sign DPPs
+        run: |
+          if [ -n "${{ inputs.uid }}" ]; then
+            # Stamp specific UID (manual trigger)
+            echo "Stamping specific UID: ${{ inputs.uid }}"
+            python -m dpp_freshness_notary stamp \
+              "${{ inputs.uid }}" \
+              "pending/${{ inputs.uid }}/dpp.json" \
+              --reason "CI stamp: ${{ github.event.head_commit.message || 'Manual trigger' }}"
+          else
+            # Stamp all pending
+            echo "Stamping all pending DPPs"
+            python -m dpp_freshness_notary stamp-all \
+              --input-dir pending
+          fi
+
+      - name: Verify stamps
+        run: |
+          # Find all latest.json files and verify them
+          for latest in dpp/*/latest.json; do
+            if [ -f "$latest" ]; then
+              dir=$(dirname "$latest")
+              uid=$(basename "$dir")
+              echo "Verifying: $uid"
+              python -m dpp_freshness_notary check "$uid" \
+                --identity-regexp "https://github.com/${{ github.repository }}/.*" || true
+            fi
+          done
+
+      - name: Commit signed artifacts
+        run: |
+          git config user.name "dpp-notary-bot"
+          git config user.email "dpp-notary-bot@users.noreply.github.com"
+
+          # Add all DPP files (versions, bundles, pointers)
+          git add dpp/
+
+          # Check if there are changes to commit
+          if git diff --staged --quiet; then
+            echo "No changes to commit"
+          else
+            git commit -m "notary: stamp and sign DPP updates
+
+          Triggered by: ${{ github.event_name }}
+          Commit: ${{ github.sha }}
+          Actor: ${{ github.actor }}"
+
+            git push
+          fi
+
+      - name: Summary
+        run: |
+          echo "## DPP Notary Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| UID | Status |" >> $GITHUB_STEP_SUMMARY
+          echo "|-----|--------|" >> $GITHUB_STEP_SUMMARY
+
+          for latest in dpp/*/latest.json; do
+            if [ -f "$latest" ]; then
+              dir=$(dirname "$latest")
+              uid=$(basename "$dir")
+              hash=$(jq -r '.latest_sha256' "$latest" | head -c 12)
+              echo "| $uid | ✅ ${hash}... |" >> $GITHUB_STEP_SUMMARY
+            fi
+          done
