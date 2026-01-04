@@ -213,7 +213,8 @@ def quick_check(
     latest = LatestPointer.model_validate(latest_data)
 
     dpp_path = product_dir / latest.latest_path
-    dpp_bundle_path = dpp_path.with_suffix(".dpp.sigstore.json")
+    # Replace only the final suffix (.json) so "<hash>.dpp.json" -> "<hash>.dpp.sigstore.json".
+    dpp_bundle_path = dpp_path.with_suffix(".sigstore.json")
 
     return verify_dpp(
         dpp_path=dpp_path,
