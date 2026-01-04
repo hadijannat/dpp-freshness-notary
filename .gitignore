@@ -53,6 +53,7 @@ htmlcov/
 .env
 .env.local
 *.local.json
+AGENTS.md
 agent.md
 
 # OS
